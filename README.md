@@ -41,7 +41,7 @@ Shared GitHub Actions for Novolis package and application repos.
 
 **`YEAR.MAJOR.MINOR.BUILD`** — four numeric segments only (no `-ci`, no `+metadata`).
 
-Example: `2026.1.1.351` where `351` = `github.run_number`.
+Example: `2027.0.0.351` where `351` = `github.run_number`.
 
 - Intent: `build/version.json` (`year`, `major`, `minor`)
 - Same version on GitHub Packages and nuget.org
