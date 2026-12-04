@@ -50,6 +50,7 @@ runs:
         props=(
           "-p:Version=${PACKAGE_VERSION}"
           "-p:PackageVersion=${PACKAGE_VERSION}"
+          "-p:ContinuousIntegrationBuild=true"
         )
         if [ -n "${ASSEMBLY_VERSION:-}" ]; then
           props+=("-p:AssemblyVersion=${ASSEMBLY_VERSION}")
@@ -59,6 +60,10 @@ runs:
         fi
         if [ -n "${INFO_VERSION:-}" ]; then
           props+=("-p:InformationalVersion=${INFO_VERSION}")
+        fi
+        # Conditional android TFMs (NovolisEnableAndroid / CI) must pack the android lib.
+        if grep -R -l --include='*.csproj' -E 'net[0-9.]+-android' . >/dev/null 2>&1; then
+          props+=("-p:NovolisEnableAndroid=true")
         fi
 
         slnx="${SOLUTION:-}"

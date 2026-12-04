@@ -54,12 +54,16 @@ runs:
         dotnet-version: ${{ inputs.dotnet-version }}
 
     - name: Install Android workload when the repository targets Android
+      id: android_workload
       shell: bash
       run: |
         set -euo pipefail
-        if grep -R -l --include='*.csproj' \
-          -E '<TargetFrameworks?>[^<]*net[0-9.]+-android' . >/dev/null 2>&1; then
+        # Match literal netN-android even inside Condition="'$(NovolisEnableAndroid)'..."
+        if grep -R -l --include='*.csproj' -E 'net[0-9.]+-android' . >/dev/null 2>&1; then
           dotnet workload install android
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
         fi
 
     - uses: Novolis-Platform/novolis-workflows/actions/authenticate-github-packages@main
@@ -73,11 +77,15 @@ runs:
         RUN_TESTS: ${{ inputs.run_tests }}
         TEST_PROJECTS: ${{ inputs.test_projects }}
         SKIP_DOGFOOD: ${{ inputs.skip_dogfood_prepare }}
+        NOVOLIS_ENABLE_ANDROID: ${{ steps.android_workload.outputs.enabled }}
       run: |
         set -euo pipefail
         msbuild_props=()
         if [ "$SKIP_DOGFOOD" = "true" ]; then
-          msbuild_props=(-p:SkipDogfoodPrepare=true)
+          msbuild_props+=(-p:SkipDogfoodPrepare=true)
+        fi
+        if [ "${NOVOLIS_ENABLE_ANDROID:-}" = "true" ]; then
+          msbuild_props+=(-p:NovolisEnableAndroid=true)
         fi
         cfg_args=()
         if [ -f nuget.config ]; then
