@@ -1,0 +1,38 @@
+name: Test app release selection
+on:
+  push:
+    paths:
+      - 'actions/publish-built-release/**'
+      - '.github/workflows/release-selection-test.yml'
+permissions:
+  contents: read
+jobs:
+  mixed-results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./actions/publish-built-release/Select-ReleasePayload.ps1
+          $source = Join-Path $env:RUNNER_TEMP payload
+          $rows = @(
+            @{ key='book'; channel='windows-inno'; declared_release_artifacts=@('windowsInstaller','windowsPortable') },
+            @{ key='book'; channel='android-apk'; declared_release_artifacts=@('androidApk') },
+            @{ key='reach'; channel='linux-tar'; declared_release_artifacts=@('linuxTarGz') }
+          )
+          function WriteAsset($dir, $file) {
+            $dest = New-Item -ItemType Directory -Force (Join-Path $source $dir)
+            Set-Content (Join-Path $dest $file) 'asset'
+          }
+          WriteAsset windows-book book.zip
+          WriteAsset linux-reach reach.tar.gz
+          $partial = Select-ReleasePayload $rows $source
+          if ($partial.Included.Count -ne 1 -or $partial.Included[0].Row.key -ne 'reach' -or
+              $partial.Omitted.Count -ne 2) { throw 'Incomplete Windows or absent Android upload leaked into release.' }
+          WriteAsset windows-book/installer book-setup.exe
+          WriteAsset android-book book.apk
+          $full = Select-ReleasePayload $rows $source
+          if ($full.Included.Count -ne 3 -or $full.Omitted.Count) { throw 'Complete downloads were not selected.' }
+          try { Select-ReleasePayload $rows (Join-Path $source absent); throw 'Empty release was accepted.' }
+          catch { if ($_.Exception.Message -notlike 'No complete app/channel*') { throw } }

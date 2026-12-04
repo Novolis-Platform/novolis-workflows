@@ -23,8 +23,14 @@ inputs:
     required: false
     default: '5'
   metadata-json:
-    description: Release matrix JSON used to build the signed update catalog
+    description: Release matrix JSON used to build the update catalog
     required: true
+  source-sha:
+    description: Commit from the release run that built these downloads
+    default: ${{ github.sha }}
+  source-run-id:
+    description: Release run that uploaded the downloads
+    default: ${{ github.run_id }}
 runs:
   using: composite
   steps:
@@ -38,6 +44,8 @@ runs:
         STAGING_DIR: ${{ inputs.staging-dir }}
         KEEP: ${{ inputs.keep }}
         UPDATE_METADATA_JSON: ${{ inputs.metadata-json }}
+        RELEASE_SHA: ${{ inputs.source-sha }}
+        RELEASE_RUN: ${{ inputs.source-run-id }}
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
       run: |
@@ -56,11 +64,19 @@ runs:
         Get-ChildItem -LiteralPath $staging -File -ErrorAction SilentlyContinue |
           Remove-Item -Force
 
-        $files = @(Get-ChildItem -LiteralPath $source -Recurse -File |
-          Where-Object { $_.Extension -in '.zip', '.exe', '.apk' -or $_.Name.EndsWith('.tar.gz') })
-        if ($files.Count -eq 0) {
-          throw "No release files under $source"
+        . (Join-Path $env:GITHUB_ACTION_PATH 'Select-ReleasePayload.ps1')
+        $metadata = $env:UPDATE_METADATA_JSON | ConvertFrom-Json
+        $payload = Select-ReleasePayload -Rows @($metadata.include) -Source $source
+        $files = @($payload.Included | ForEach-Object { $_.Files.Values })
+        $rows = @($payload.Included | ForEach-Object Row)
+        $partial = $payload.Omitted.Count -gt 0
+        $notes = @($env:NOTES, '', "Published $($rows.Count) of $(@($metadata.include).Count) app/channel builds.")
+        if ($partial) {
+          $notes += @('', 'Not included (failed, skipped, or incomplete):')
+          $notes += @($payload.Omitted | ForEach-Object { "- $_" })
         }
+        $notes += @('', "Build details: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:RELEASE_RUN")
+        $notes | Add-Content $env:GITHUB_STEP_SUMMARY
 
         $staged = [System.Collections.Generic.List[string]]::new()
         $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -68,15 +84,7 @@ runs:
           if (-not $names.Add($file.Name)) {
             throw "Duplicate release asset basename: $($file.Name)"
           }
-          $dest = Join-Path $staging $file.Name
-          Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
-          $staged.Add($dest)
-        }
-
-        $metadata = $env:UPDATE_METADATA_JSON | ConvertFrom-Json
-        $rows = @($metadata.include)
-        if ($rows.Count -eq 0) {
-          throw 'Update metadata contains no release rows.'
+          $staged.Add($file.FullName)
         }
 
         $releaseUri = "https://github.com/$env:REPO/releases/download/$env:TAG"
@@ -86,7 +94,7 @@ runs:
         $updateRows = @($rows | Where-Object {
           $null -eq $_.update_enabled -or $_.update_enabled -eq $true
         })
-        $groups = $updateRows | Group-Object update_app_id, update_channel
+        $groups = @($updateRows | Group-Object update_app_id, update_channel)
         foreach ($group in $groups) {
           $first = $group.Group[0]
           $appId = [string]$first.update_app_id
@@ -104,31 +112,10 @@ runs:
             }
           }
           foreach ($kind in $declaredKinds) {
-            $extension = switch ($kind.ToLowerInvariant()) {
-              'windowsinstaller' { '.exe' }
-              'windowsportable' { '.zip' }
-              'linuxtargz' { '.tar.gz' }
-              'androidapk' { '.apk' }
-              default { throw "Unsupported update artifact kind: $kind" }
-            }
-            $prefixes = @(
-              $group.Group | ForEach-Object {
-                @(
-                  [string]$_.artifact_prefix,
-                  [string]$_.key,
-                  [string]$_.setup_base,
-                  [string]$_.linux_exe_name,
-                  [System.IO.Path]::GetFileNameWithoutExtension([string]$_.exe_name)
-                )
-              } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-            )
-            $matches = @($staged | Where-Object {
-              $name = Split-Path -Leaf $_
-              $name.EndsWith($extension, [StringComparison]::OrdinalIgnoreCase) -and
-                ($prefixes | Where-Object {
-                  $name.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) -or
-                  $name.Contains($_, [StringComparison]::OrdinalIgnoreCase)
-                }).Count -gt 0
+            $matches = @($payload.Included | Where-Object {
+              $_.Row -in $group.Group -and $_.Files.ContainsKey($kind)
+            } | ForEach-Object {
+              $_.Files[$kind].FullName
             })
             if ($matches.Count -ne 1) {
               $found = ($matches | ForEach-Object { Split-Path -Leaf $_ }) -join ', '
@@ -174,7 +161,7 @@ runs:
               repository = if ($first.update_repository) { [string]$first.update_repository } else { $repositoryUri }
               tag = $env:TAG
               releaseUri = "https://github.com/$env:REPO/releases/tag/$env:TAG"
-              commit = $env:GITHUB_SHA
+              commit = $env:RELEASE_SHA
             }
             artifacts = @($artifacts | Sort-Object name)
           })
@@ -194,7 +181,7 @@ runs:
         $staged.Add($manifestPath)
 
         $manifestDocument = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-        if ($manifestDocument.schemaVersion -ne 1 -or @($manifestDocument.updates).Count -eq 0) {
+        if ($manifestDocument.schemaVersion -ne 1 -or @($manifestDocument.updates).Count -ne $groups.Count) {
           throw 'Generated Novolis.Update.json failed its catalog contract.'
         }
         $appIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -239,11 +226,13 @@ runs:
         Set-Content -LiteralPath $sums -Value $lines -Encoding utf8NoBOM
         $staged.Add($sums)
 
-        & gh release create $env:TAG @($staged.ToArray()) --repo $env:REPO --title $env:TITLE --notes $env:NOTES --latest
+        & gh release create $env:TAG @($staged.ToArray()) --repo $env:REPO --target $env:RELEASE_SHA --title $env:TITLE --notes ($notes -join "`n") --latest
         if ($LASTEXITCODE -ne 0) {
           throw "gh release create failed with exit code $LASTEXITCODE."
         }
 
+        # A partial release is not a replacement for older platform downloads.
+        if ($partial) { return }
         $keep = [int]$env:KEEP
         $releases = gh release list --repo $env:REPO --limit 100 --json tagName,createdAt | ConvertFrom-Json
         $drop = @($releases | Sort-Object { [datetime]$_.createdAt } -Descending | Select-Object -Skip $keep)

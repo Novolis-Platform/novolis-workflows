@@ -100,11 +100,8 @@ jobs:
 
   windows-inno:
     name: windows-inno / ${{ matrix.key }}
-    needs: [plan, signing_preflight]
-    if: >-
-      always() &&
-      needs.plan.outputs.windows_matrix != '[]' &&
-      (needs.signing_preflight.result == 'success' || needs.signing_preflight.result == 'skipped')
+    needs: plan
+    if: needs.plan.outputs.windows_matrix != '[]'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -151,11 +148,8 @@ jobs:
 
   linux-tar:
     name: linux-tar / ${{ matrix.key }}
-    needs: [plan, signing_preflight]
-    if: >-
-      always() &&
-      needs.plan.outputs.linux_matrix != '[]' &&
-      (needs.signing_preflight.result == 'success' || needs.signing_preflight.result == 'skipped')
+    needs: plan
+    if: needs.plan.outputs.linux_matrix != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -199,11 +193,10 @@ jobs:
 
   android-apk:
     name: android-apk / ${{ matrix.key }}
-    needs: [plan, signing_preflight]
-    if: >-
-      always() &&
-      needs.plan.outputs.android_matrix != '[]' &&
-      needs.signing_preflight.result == 'success'
+    # Each publish step verifies its own signing credentials. One missing
+    # app key must not block other signed APKs or desktop platforms.
+    needs: plan
+    if: needs.plan.outputs.android_matrix != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -268,124 +261,10 @@ jobs:
           path: artifacts/${{ matrix.key }}/android/*.apk
           if-no-files-found: error
 
-  validate_release:
-    name: Validate release artifacts
-    needs: [plan, signing_preflight, windows-inno, linux-tar, android-apk]
-    if: >-
-      always() &&
-      needs.plan.result == 'success' &&
-      (needs.signing_preflight.result == 'success' || needs.signing_preflight.result == 'skipped') &&
-      (needs.windows-inno.result == 'success' || needs.windows-inno.result == 'skipped') &&
-      (needs.linux-tar.result == 'success' || needs.linux-tar.result == 'skipped') &&
-      (needs.android-apk.result == 'success' || needs.android-apk.result == 'skipped')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts/download
-      - name: Verify every declared artifact is present
-        shell: pwsh
-        env:
-          RELEASE_MATRIX: ${{ needs.plan.outputs.release_matrix }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $metadata = $env:RELEASE_MATRIX | ConvertFrom-Json
-          $rows = @($metadata.include)
-          if ($rows.Count -eq 0) {
-            throw 'Release matrix contains no applications.'
-          }
-
-          $source = Join-Path $env:GITHUB_WORKSPACE 'artifacts/download'
-          $assets = @(
-            Get-ChildItem -LiteralPath $source -Recurse -File |
-              Where-Object {
-                $_.Extension -in @('.zip', '.exe', '.apk') -or
-                $_.Name.EndsWith('.tar.gz', [StringComparison]::OrdinalIgnoreCase)
-              }
-          )
-          if ($assets.Count -eq 0) {
-            throw "No release assets were downloaded under $source."
-          }
-
-          $used = [System.Collections.Generic.HashSet[string]]::new(
-            [StringComparer]::OrdinalIgnoreCase)
-          $expected = 0
-          foreach ($row in $rows) {
-            $prefixes = @(
-              [string]$row.artifact_prefix
-              [string]$row.key
-              [string]$row.setup_base
-              [string]$row.linux_exe_name
-              [IO.Path]::GetFileNameWithoutExtension([string]$row.exe_name)
-            ) |
-              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-              Select-Object -Unique
-
-            $releaseArtifacts = if ($null -ne $row.declared_release_artifacts) {
-              @($row.declared_release_artifacts)
-            } else {
-              @($row.declared_update_artifacts)
-            }
-            foreach ($kind in $releaseArtifacts) {
-              $extension = switch ([string]$kind) {
-                'windowsInstaller' { '.exe' }
-                'windowsPortable' { '.zip' }
-                'linuxTarGz' { '.tar.gz' }
-                'androidApk' { '.apk' }
-                default { throw "Unsupported release artifact kind: $kind" }
-              }
-
-              $matches = @(
-                $assets | Where-Object {
-                  if ($used.Contains($_.FullName)) {
-                    return $false
-                  }
-                  $name = $_.Name
-                  $extensionMatches = if ($extension -eq '.tar.gz') {
-                    $name.EndsWith($extension, [StringComparison]::OrdinalIgnoreCase)
-                  }
-                  else {
-                    $_.Extension.Equals($extension, [StringComparison]::OrdinalIgnoreCase)
-                  }
-                  $prefixMatches = @(
-                    $prefixes | Where-Object {
-                      $name.StartsWith(
-                        [string]$_,
-                        [StringComparison]::OrdinalIgnoreCase) -or
-                      $name.Contains(
-                        [string]$_,
-                        [StringComparison]::OrdinalIgnoreCase)
-                    }
-                  )
-                  return $extensionMatches -and $prefixMatches.Count -gt 0
-                }
-              )
-              if ($matches.Count -ne 1) {
-                $found = ($matches | ForEach-Object Name) -join ', '
-                throw "Expected one $kind asset for $($row.key), found $($matches.Count): $found"
-              }
-              if (-not $used.Add($matches[0].FullName)) {
-                throw "Release asset was matched more than once: $($matches[0].Name)"
-              }
-              $expected++
-            }
-          }
-
-          if ($used.Count -ne $assets.Count) {
-            $unexpected = ($assets |
-              Where-Object { -not $used.Contains($_.FullName) } |
-              ForEach-Object Name) -join ', '
-            throw "Downloaded release contains unaccounted assets: $unexpected"
-          }
-          Write-Host "Validated $expected declared release assets for $($rows.Count) application-channel rows."
-
   publish-release:
-    name: Publish release
-    needs: [plan, signing_preflight, windows-inno, linux-tar, android-apk, validate_release]
-    if: >-
-      always() &&
-      needs.plan.result == 'success' &&
-      needs.validate_release.result == 'success'
+    name: Validate and publish available downloads
+    needs: [plan, windows-inno, linux-tar, android-apk]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -396,13 +275,13 @@ jobs:
         with:
           tag: v${{ needs.plan.outputs.package_version }}
           title: v${{ needs.plan.outputs.package_version }}
-          notes: Full app release. Every app and channel declared in build/apps.json.
+          notes: Complete downloads from this build. Checksums are in SHA256SUMS.txt.
           keep: '5'
           metadata-json: ${{ needs.plan.outputs.release_matrix }}
 
   result:
     name: Result
-    needs: [plan, signing_preflight, windows-inno, linux-tar, android-apk, validate_release, publish-release]
+    needs: [plan, signing_preflight, windows-inno, linux-tar, android-apk, publish-release]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -415,7 +294,6 @@ jobs:
             windows-inno=${{ needs.windows-inno.result }}
             linux-tar=${{ needs.linux-tar.result }}
             android-apk=${{ needs.android-apk.result }}
-            validate-release=${{ needs.validate_release.result }}
             publish=${{ needs.publish-release.result }}
       - uses: Novolis-Platform/novolis-workflows/actions/dispatch-org-landing@main
         if: always()

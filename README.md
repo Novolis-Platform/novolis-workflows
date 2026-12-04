@@ -76,7 +76,7 @@ The workflow deliberately does not generate ephemeral signing identities. Releas
 | Workflow | Caller |
 |----------|--------|
 | `apps-ci.yml` | Pull request and merge. `mode` is `pull_request`, `merge`, or `dispatch`. |
-| `apps-release.yml` | Manual full release. No Play Store and no nuget.org. |
+| `apps-release.yml` | Attempts every declared channel and publishes complete app/channel downloads. Failed builds are reported separately. No Play Store or nuget.org. |
 | `apps-play.yml` | Manual Play delivery from an existing tag. |
 
 A failed check is named `channel / app`. The Result job lists every job and adds an annotation for each failure.
