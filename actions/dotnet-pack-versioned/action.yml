@@ -51,6 +51,9 @@ runs:
           "-p:Version=${PACKAGE_VERSION}"
           "-p:PackageVersion=${PACKAGE_VERSION}"
           "-p:ContinuousIntegrationBuild=true"
+          # Sibling checkouts must not become ProjectReferences during pack —
+          # that rewrites cross-repo nuspec deps to this package-version.
+          "-p:NovolisLibraryReferencePreferPackage=true"
         )
         if [ -n "${ASSEMBLY_VERSION:-}" ]; then
           props+=("-p:AssemblyVersion=${ASSEMBLY_VERSION}")
