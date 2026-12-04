@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
       - uses: Novolis-Platform/novolis-workflows/actions/setup-dotnet@main
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - name: Validate apps manifest
         shell: pwsh
         run: |
@@ -155,7 +155,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ matrix.is_maui }}" = "True" ] || [ "${{ matrix.is_maui }}" = "true" ]; then
             dotnet workload install maui-android
-            build=(dotnet build "${{ matrix.project }}" -f net10.0-android -c Release -p:NovolisMauiTargetFrameworks=net10.0-android)
+            build=(dotnet build "${{ matrix.project }}" -f net11.0-android -c Release -p:NovolisMauiTargetFrameworks=net11.0-android)
           else
             dotnet workload install android
             build=(dotnet build "${{ matrix.project }}" -c Release)

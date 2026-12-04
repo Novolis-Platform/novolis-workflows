@@ -4,7 +4,7 @@ inputs:
   dotnet-version:
     description: .NET SDK version
     required: false
-    default: '10.0.x'
+    default: '11.0.x'
   solution:
     description: Solution path (defaults to first *.slnx in repo root)
     required: false

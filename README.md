@@ -53,7 +53,7 @@ Example: `2026.1.1.351` where `351` = `github.run_number`.
 | `dotnet-pull-request.yml` | `pull-request.yml` | Restore, build, test |
 | `dotnet-merge-publish.yml` | `merge.yml` | Build, pack, push to GitHub Packages and nuget.org |
 | `dotnet-release-publish.yml` | `release.yml` | Pack, push to GitHub Packages, attach packages to the GitHub Release. Does not push nuget.org |
-| `maui-pull-request.yml` | application PR workflow | Build .NET 10 MAUI Android + Windows and optional core tests |
+| `maui-pull-request.yml` | application PR workflow | Build .NET 11 MAUI Android + Windows and optional core tests |
 | `maui-release.yml` | application release workflow | Produce signed Android APK + Windows MSIX, SHA256 sums, and attach to a GitHub release |
 
 ### MAUI release secrets

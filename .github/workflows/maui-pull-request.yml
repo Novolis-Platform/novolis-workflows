@@ -20,15 +20,15 @@ on:
       dotnet-version:
         required: false
         type: string
-        default: '10.0.x'
+        default: '11.0.x'
       android-framework:
         required: false
         type: string
-        default: 'net10.0-android'
+        default: 'net11.0-android'
       windows-framework:
         required: false
         type: string
-        default: 'net10.0-windows10.0.19041.0'
+        default: 'net11.0-windows10.0.19041.0'
       build_windows:
         description: When false, skip the Windows MAUI workload job (Android-shipping / Windows-local products).
         required: false
