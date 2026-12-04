@@ -33,6 +33,7 @@ jobs:
     outputs:
       run_ci: ${{ steps.gate.outputs.run_ci }}
       run_publish: ${{ steps.gate.outputs.run_publish }}
+      refresh_landing: ${{ steps.gate.outputs.refresh_landing }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,7 +43,10 @@ jobs:
         id: filter
         if: github.event_name == 'push'
         with:
+          list-files: json
           filters: |
+            changed:
+              - '**'
             publish:
               - 'src/**'
               - 'codegen/**'
@@ -56,9 +60,7 @@ jobs:
               - 'nuget.config'
               - 'NuGet.config'
               - 'global.json'
-              - '!tests/**'
-              - '!benchmarks/**'
-              - '!tools/**'
+              - '${{ inputs.version-file }}'
             ci:
               - 'src/**'
               - 'codegen/**'
@@ -79,36 +81,38 @@ jobs:
               - 'build/**'
 
       - id: gate
-        shell: bash
+        shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
           SKIP_PUBLISH: ${{ inputs.skip_publish }}
-          FILTER_PUBLISH: ${{ steps.filter.outputs.publish }}
+          PUBLISH_FILES: ${{ steps.filter.outputs.publish_files }}
+          CHANGED_FILES: ${{ steps.filter.outputs.changed_files }}
           FILTER_CI: ${{ steps.filter.outputs.ci }}
+          VERSION_FILE: ${{ inputs.version-file }}
         run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
-            echo "run_ci=true" >> "$GITHUB_OUTPUT"
-            if [ "$SKIP_PUBLISH" = 'true' ]; then
-              echo "run_publish=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "run_publish=true" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-          # Push: CI for build-impacting paths; publish only when package surface changes.
-          # Directory.Build.* warning/policy tweaks → CI only (no GPR republish).
-          run_ci=false
-          run_publish=false
-          if [ "${FILTER_CI:-}" = 'true' ] || [ "${FILTER_PUBLISH:-}" = 'true' ]; then
-            run_ci=true
-          fi
-          if [ "${FILTER_PUBLISH:-}" = 'true' ] && [ "$SKIP_PUBLISH" != 'true' ]; then
-            run_publish=true
-          fi
-          echo "run_ci=$run_ci" >> "$GITHUB_OUTPUT"
-          echo "run_publish=$run_publish" >> "$GITHUB_OUTPUT"
-          echo "detect: run_ci=$run_ci run_publish=$run_publish (ci=${FILTER_CI:-n/a} publish=${FILTER_PUBLISH:-n/a})"
+          $ErrorActionPreference = 'Stop'
+          $dispatch = $env:EVENT_NAME -eq 'workflow_dispatch'
+          $publish = $dispatch
+          $refreshLanding = $true
+          if (-not $dispatch) {
+            # Exclude non-shipping projects even when a push also touches source.
+            $publishFiles = if ($env:PUBLISH_FILES) { ConvertFrom-Json $env:PUBLISH_FILES -NoEnumerate } else { ,@() }
+            $publish = @($publishFiles | Where-Object { $_ -cnotmatch '^(tests|benchmarks|tools)/' }).Count -gt 0
+            $changedFiles = if ($env:CHANGED_FILES) { ConvertFrom-Json $env:CHANGED_FILES -NoEnumerate } else { ,@() }
+            $rolloutPaths = @($env:VERSION_FILE, 'build/version.props', '.github/workflows/merge.yml')
+            # A coordinated version bump would otherwise schedule an org-wide status scan per library.
+            $refreshLanding = $env:VERSION_FILE -cnotin $changedFiles -or
+              @($changedFiles | Where-Object { $_ -cnotin $rolloutPaths }).Count -gt 0
+          }
+          $runCi = $dispatch -or $publish -or $env:FILTER_CI -eq 'true'
+          $runPublish = $publish -and $env:SKIP_PUBLISH -ne 'true'
+          $outputs = @(
+            "run_ci=$($runCi.ToString().ToLowerInvariant())"
+            "run_publish=$($runPublish.ToString().ToLowerInvariant())"
+            "refresh_landing=$($refreshLanding.ToString().ToLowerInvariant())"
+          )
+          $outputs | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          Write-Host "detect: $($outputs -join ' ')"
 
   ci:
     needs: detect
@@ -152,7 +156,7 @@ jobs:
 
   landing:
     needs: [detect, ci]
-    if: always() && needs.detect.outputs.run_ci == 'true' && needs.ci.result != 'skipped'
+    if: always() && needs.detect.outputs.refresh_landing == 'true' && needs.detect.outputs.run_ci == 'true' && needs.ci.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
       - uses: Novolis-Platform/novolis-workflows/actions/dispatch-org-landing@main
