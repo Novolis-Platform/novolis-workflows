@@ -64,7 +64,11 @@ jobs:
               plan ci-matrix --repo "$GITHUB_WORKSPACE" --all
             else
               git diff --name-only "$before...${{ github.sha }}" > /tmp/changed-files.txt || true
-              plan ci-matrix --repo "$GITHUB_WORKSPACE" --changed-files /tmp/changed-files.txt --coverage fast
+              if grep -qx 'build/version.json' /tmp/changed-files.txt || grep -qx 'build/version.props' /tmp/changed-files.txt; then
+                plan ci-matrix --repo "$GITHUB_WORKSPACE" --all --coverage full
+              else
+                plan ci-matrix --repo "$GITHUB_WORKSPACE" --changed-files /tmp/changed-files.txt --coverage fast
+              fi
             fi
           fi
           echo "linux_matrix=$(jq -c '.linux' /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
